@@ -1,0 +1,55 @@
+{
+    "name": "monkeyscloud/monkeyslegion-resources",
+    "description": "API Resources & Transformers — PHP 8.4 property hooks, JSON:API, attribute-driven field control, pagination, and OpenAPI schema generation",
+    "type": "library",
+    "license": "MIT",
+    "authors": [
+        {
+            "name": "MonkeysCloud Team",
+            "email": "jorge@monkeyscloud.com"
+        }
+    ],
+    "require": {
+        "php": "^8.4",
+        "monkeyscloud/monkeyslegion-cli": "^2.0",
+        "monkeyscloud/monkeyslegion-di": "^2.0",
+        "monkeyscloud/monkeyslegion-http": "^2.1",
+        "monkeyscloud/monkeyslegion-openapi": "^1.0",
+        "monkeyscloud/monkeyslegion-pagination": "^1.0",
+        "monkeyscloud/monkeyslegion-serializer": "^1.0"
+    },
+    "require-dev": {
+        "phpstan/phpstan": "^2.0",
+        "phpunit/phpunit": "^11.0"
+    },
+    "autoload": {
+        "psr-4": {
+            "MonkeysLegion\\Resources\\": "src/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "MonkeysLegion\\Resources\\Tests\\": "tests/"
+        }
+    },
+    "scripts": {
+        "test": "phpunit",
+        "test:unit": "phpunit --testsuite=Unit",
+        "test:integration": "phpunit --testsuite=Integration",
+        "test:coverage": "phpunit --coverage-html coverage",
+        "phpstan": "phpstan analyse --memory-limit=1G",
+        "check": [
+            "@phpstan",
+            "@test"
+        ]
+    },
+    "extra": {
+        "branch-alias": {
+            "dev-main": "1.0.x-dev"
+        }
+    },
+    "config": {
+        "sort-packages": true
+    },
+    "minimum-stability": "stable"
+}
