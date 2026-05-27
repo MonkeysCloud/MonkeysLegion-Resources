@@ -20,8 +20,8 @@ composer require monkeyscloud/monkeyslegion-resources
 | **Attribute-driven** | `#[Expose]`, `#[Hidden]`, `#[Groups]`, `#[Computed]`, `#[When]`, `#[WhenLoaded]` |
 | **Sparse fieldsets** | `?fields[users]=name,email` |
 | **Includes** | `?include=roles,orders` |
-| **Pagination** | Offset pagination with headers + meta |
-| **OpenAPI generation** | `#[ApiField]` → OpenAPI 3.1 schemas |
+| **Pagination** | Integrates with [`monkeyslegion-pagination`](https://github.com/MonkeysCloud/MonkeysLegion-Pagination) + offset/cursor/simple |
+| **OpenAPI generation** | `#[ApiField]` → OpenAPI 3.1 schemas via `monkeyslegion-openapi` |
 | **Serializer bridge** | Optional delegation to `monkeyslegion-serializer` |
 | **CLI generator** | `php ml make:resource UserResource --json-api` |
 
@@ -36,7 +36,7 @@ declare(strict_types=1);
 namespace App\Resource;
 
 use MonkeysLegion\Resources\JsonResource;
-use MonkeysLegion\Resources\Attributes\{Expose, Hidden, Computed, Groups, ApiField};
+use MonkeysLegion\Resources\Attributes\{Expose, Hidden, Computed, Groups, When, WhenLoaded, ApiField};
 
 final class UserResource extends JsonResource
 {
@@ -62,9 +62,26 @@ final class UserResource extends JsonResource
         get => "{$this->entity->name} <{$this->entity->email}>";
     }
 
+    #[Expose]
+    #[When('isAdmin')]
+    public string $secretField {
+        get => $this->entity->secret;
+    }
+
+    #[Expose]
+    #[WhenLoaded('orders')]
+    public int $orderCount {
+        get => count($this->entity->orders);
+    }
+
     #[Hidden]
     public string $password {
         get => $this->entity->password;
+    }
+
+    protected function isAdmin(): bool
+    {
+        return $this->entity->role === 'admin';
     }
 }
 ```
@@ -138,6 +155,13 @@ return UserResource::collection($users)
     ->paginate(total: 150, page: 3, perPage: 25)
     ->toResponse();
 
+// Collection with groups, message, and meta
+return UserResource::collection($users)
+    ->withGroups(['admin'])
+    ->withMessage('Admin listing')
+    ->withMeta(['source' => 'api_v2'])
+    ->toResponse();
+
 // Serialization groups
 return UserResource::make($user)
     ->withGroups(['admin'])
@@ -147,24 +171,37 @@ return UserResource::make($user)
 return UserResource::make($user)
     ->withSparseFields(['name', 'email'])
     ->toResponse();
+
+// JSON:API includes filter
+return UserResource::make($user)
+    ->withIncludes(['roles'])
+    ->toResponse();
+
+// Custom wrapper key
+return UserResource::collection($users)
+    ->withWrap('items')
+    ->toResponse();
 ```
 
 ## OpenAPI Schema Generation
 
 ```php
 use MonkeysLegion\Resources\OpenApi\ResourceSchemaGenerator;
+use MonkeysLegion\OpenApi\OpenApiGenerator;
 
+// Standalone (no injected generator)
 $generator = new ResourceSchemaGenerator();
-
-// Generate a single schema
 $schema = $generator->generate(UserResource::class);
 
-// Generate multiple and merge into an existing spec
-$spec = $openApiGenerator->toArray();
-$spec = $generator->mergeIntoSpec($spec, [
+// With OpenApiGenerator (reads base spec)
+$generator = new ResourceSchemaGenerator($openApiGenerator);
+
+// Merge resource schemas into a full OpenAPI spec
+$spec = $generator->mergeIntoSpec([
     UserResource::class,
     OrderResource::class,
 ]);
+// Returns a full OpenAPI 3.1 array with components.schemas populated
 ```
 
 ## Serializer Bridge
@@ -178,6 +215,7 @@ $bridge = new SerializerBridge(Serializer::create());
 // Normalize an entity using the serializer
 $data = $bridge->normalize($user);
 $data = $bridge->normalizeCollection($users, groups: ['public']);
+$json = $bridge->toJson($user, groups: ['api']);
 ```
 
 ## CLI Generator
@@ -205,8 +243,37 @@ php ml make:resource UserResource --collection
 | `#[Groups(['...'])]` | Property / Class | Serialization groups |
 | `#[Computed]` | Property | Virtual field (no backing entity prop) |
 | `#[When(condition)]` | Property | Include only if method returns true |
-| `#[WhenLoaded(relation)]` | Property | Include only if relation is loaded |
+| `#[WhenLoaded(relation)]` | Property | Include only if relation is loaded on entity |
 | `#[ApiField(...)]` | Property | OpenAPI type, format, description, example |
+
+## Collection Interface
+
+Both `ResourceCollection` and `JsonApiCollection` implement `ResourceCollectionInterface`:
+
+```php
+interface ResourceCollectionInterface
+{
+    public function toArray(): array;
+    public function paginate(int $total, int $page, int $perPage): static;
+    public function withMeta(array $meta): static;
+    public function withWrap(?string $wrap): static;
+    public function withGroups(array $groups): static;
+    public function withMessage(string $message): static;
+    public function count(): int;
+    public function toResponse(int $status = 200): ResponseInterface;
+}
+```
+
+## Dependencies
+
+| Package | Required | Purpose |
+|---|---|---|
+| `monkeyscloud/monkeyslegion-http` | ✅ | PSR-7 `JsonResponse` |
+| `monkeyscloud/monkeyslegion-di` | ✅ | Dependency injection |
+| `monkeyscloud/monkeyslegion-pagination` | ✅ | Pagination integration |
+| `monkeyscloud/monkeyslegion-openapi` | ✅ | OpenAPI schema generation |
+| `monkeyscloud/monkeyslegion-serializer` | 💡 Suggested | Advanced normalization via `SerializerBridge` |
+| `monkeyscloud/monkeyslegion-cli` | 💡 Suggested | `make:resource` CLI command |
 
 ## License
 
