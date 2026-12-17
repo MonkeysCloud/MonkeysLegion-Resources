@@ -115,7 +115,7 @@ final class JsonApiResourceTest extends TestCase
     // ── Includes ───────────────────────────────────────────────
 
     #[Test]
-    public function includes_filter_relationships(): void
+    public function includes_create_a_compound_document(): void
     {
         $userWithOrders = new StubUserWithOrders(
             id: 42,
@@ -124,16 +124,17 @@ final class JsonApiResourceTest extends TestCase
             orders: [new StubOrder(id: 1, userId: 42, total: 50.0)],
         );
 
-        // Include only 'orders'
-        $resource = JsonApiUserResource::make($userWithOrders)
-            ->withIncludes(['orders']);
-        $data = $resource->toArray();
+        $response = JsonApiUserResource::make($userWithOrders)
+            ->withIncludes(['orders'])
+            ->toResponse();
+        $body = json_decode((string) $response->getBody(), true, 512, JSON_THROW_ON_ERROR);
 
-        self::assertArrayHasKey('orders', $data['relationships']);
+        self::assertSame([['type' => 'orders', 'id' => '1']], $body['data']['relationships']['orders']['data']);
+        self::assertSame(50.0, (float) $body['included'][0]['attributes']['total']);
     }
 
     #[Test]
-    public function includes_filter_excludes_unlisted(): void
+    public function unsupported_includes_are_rejected(): void
     {
         $userWithOrders = new StubUserWithOrders(
             id: 42,
@@ -142,12 +143,10 @@ final class JsonApiResourceTest extends TestCase
             orders: [new StubOrder(id: 1, userId: 42, total: 50.0)],
         );
 
-        // Include only a non-existent relation
-        $resource = JsonApiUserResource::make($userWithOrders)
-            ->withIncludes(['nonexistent']);
-        $data = $resource->toArray();
-
-        self::assertArrayNotHasKey('relationships', $data);
+        $this->expectException(\InvalidArgumentException::class);
+        JsonApiUserResource::make($userWithOrders)
+            ->withIncludes(['nonexistent'])
+            ->toResponse();
     }
 
     // ── Response ───────────────────────────────────────────────

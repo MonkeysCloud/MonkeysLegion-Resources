@@ -10,8 +10,11 @@ declare(strict_types=1);
 
 namespace MonkeysLegion\Resources;
 
+use InvalidArgumentException;
 use MonkeysLegion\Http\Message\JsonResponse;
+use MonkeysLegion\Http\Message\Uri;
 use MonkeysLegion\Resources\Contracts\ResourceCollectionInterface;
+use MonkeysLegion\Resources\Internal\CompoundDocument;
 use Psr\Http\Message\ResponseInterface;
 
 /**
@@ -39,8 +42,13 @@ final class JsonApiCollection implements ResourceCollectionInterface
     /** @var array{total: int, page: int, per_page: int, last_page: int, has_more: bool}|null */
     private ?array $pagination = null;
 
+    private ?Uri $pageUri = null;
+
     /** @var list<string>|null */
     private ?array $sparseFields = null;
+
+    /** @var array<string, list<string>> */
+    private array $fieldsets = [];
 
     /** @var list<string>|null */
     private ?array $includes = null;
@@ -60,10 +68,15 @@ final class JsonApiCollection implements ResourceCollectionInterface
 
     // ── Configuration ──────────────────────────────────────────
 
-    public function paginate(int $total, int $page, int $perPage): static
+    /** Add metadata for a pre-sliced page and optionally build navigation links from its URL. */
+    public function paginate(int $total, int $page, int $perPage, ?string $url = null): static
     {
+        if ($total < 0 || $page < 1 || $perPage < 1) {
+            throw new InvalidArgumentException('Pagination requires total >= 0, page >= 1 and perPage >= 1.');
+        }
         $clone = clone $this;
-        $lastPage = (int) ceil($total / max(1, $perPage));
+        $clone->pageUri = $url === null ? null : new Uri($url);
+        $lastPage = intdiv($total, $perPage) + (int) ($total % $perPage !== 0);
         $clone->pagination = [
             'total'     => $total,
             'page'      => $page,
@@ -97,21 +110,29 @@ final class JsonApiCollection implements ResourceCollectionInterface
     }
 
     /**
-     * Apply includes filter to all resources.
+     * Request a compound document across the collection.
      *
      * @param list<string> $includes
      */
     public function withIncludes(array $includes): static
     {
         $clone = clone $this;
+        CompoundDocument::includePaths($includes);
         $clone->includes = $includes;
         return $clone;
     }
 
+    /** @param array<string, list<string>> $fieldsets */
+    public function withFieldsets(array $fieldsets): static
+    {
+        $clone = clone $this;
+        $clone->fieldsets = $fieldsets;
+        $clone->sparseFields = null;
+        return $clone;
+    }
+
     /**
-     * Set the wrapper key (JSON:API always uses 'data' by spec).
-     *
-     * Passing null disables the top-level wrapper.
+     * Compatibility no-op; JSON:API uses 'data' for primary data.
      */
     public function withWrap(?string $wrap): static
     {
@@ -149,16 +170,31 @@ final class JsonApiCollection implements ResourceCollectionInterface
      */
     public function toArray(): array
     {
+        return $this->serialize(new CompoundDocument());
+    }
+
+    /**
+     * @internal
+     * @return list<JsonApiResource>
+     */
+    public function items(): array
+    {
+        return $this->resources;
+    }
+
+    /** @return list<array<string, mixed>> */
+    private function serialize(CompoundDocument $document): array
+    {
         $result = [];
         foreach ($this->resources as $resource) {
-            $r = $resource;
+            $fieldsets = $this->fieldsets;
             if ($this->sparseFields !== null) {
-                $r = $r->withSparseFields($this->sparseFields);
+                $fieldsets[$resource->identifier()['type']] = $this->sparseFields;
             }
-            if ($this->includes !== null) {
-                $r = $r->withIncludes($this->includes);
+            $data = $resource->serialize($document, $fieldsets, $this->includes ?? []);
+            if ($document->addPrimary($data)) {
+                $result[] = $data;
             }
-            $result[] = $r->toArray();
         }
         return $result;
     }
@@ -167,15 +203,22 @@ final class JsonApiCollection implements ResourceCollectionInterface
 
     public function toResponse(int $status = 200): ResponseInterface
     {
-        $envelope = ['data' => $this->toArray()];
+        $document = new CompoundDocument();
+        $envelope = ['data' => $this->serialize($document)];
+        if ($this->includes !== null) {
+            $envelope['included'] = $document->included();
+        }
 
         // Build meta
         $combinedMeta = $this->meta;
         if ($this->pagination !== null) {
             $combinedMeta['pagination'] = $this->pagination;
+            if ($this->pageUri !== null) {
+                $envelope['links'] = $this->paginationLinks($this->pageUri, $this->pagination);
+            }
         }
         if ($combinedMeta !== []) {
-            $envelope['meta'] = $combinedMeta;
+            $envelope['meta'] = (object) $combinedMeta;
         }
 
         $response = new JsonResponse($envelope, $status);
@@ -191,6 +234,37 @@ final class JsonApiCollection implements ResourceCollectionInterface
         }
 
         return $response;
+    }
+
+    /**
+     * @param array{total: int, page: int, per_page: int, last_page: int, has_more: bool} $pagination
+     * @return array<string, string|null>
+     */
+    private function paginationLinks(Uri $uri, array $pagination): array
+    {
+        $page = $pagination['page'];
+        $size = $pagination['per_page'];
+        $last = $pagination['last_page'];
+        $parts = [];
+        foreach (explode('&', $uri->getQuery()) as $part) {
+            $key = urldecode(explode('=', $part, 2)[0]);
+            if ($part !== '' && $key !== 'page[number]' && $key !== 'page[size]') {
+                $parts[] = $part;
+            }
+        }
+        $link = static fn (int $number): string => (string) $uri->withQuery(implode('&', [
+            ...$parts,
+            'page%5Bnumber%5D=' . $number,
+            'page%5Bsize%5D=' . $size,
+        ]));
+
+        return [
+            'self' => $link($page),
+            'first' => $link(1),
+            'last' => $link(max(1, $last)),
+            'prev' => $page > 1 && $last > 0 ? $link(min($page - 1, $last)) : null,
+            'next' => $pagination['has_more'] ? $link($page + 1) : null,
+        ];
     }
 
     /**

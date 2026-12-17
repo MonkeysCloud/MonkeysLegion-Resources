@@ -132,14 +132,15 @@ final class CoverageGapTest extends TestCase
     }
 
     #[Test]
-    public function json_api_collection_with_includes_excludes(): void
+    public function json_api_collection_with_empty_includes_preserves_linkage(): void
     {
-        $collection = JsonApiUserResource::collection([$this->user])
-            ->withIncludes([]); // include nothing
-        $data = $collection->toArray();
+        $response = JsonApiUserResource::collection([$this->user])
+            ->withIncludes([])
+            ->toResponse();
+        $body = json_decode((string) $response->getBody(), true, 512, JSON_THROW_ON_ERROR);
 
-        // With empty includes, relationships should be excluded
-        self::assertArrayNotHasKey('relationships', $data[0]);
+        self::assertSame([], $body['included']);
+        self::assertSame([], $body['data'][0]['relationships']['orders']['data']);
     }
 
     #[Test]
