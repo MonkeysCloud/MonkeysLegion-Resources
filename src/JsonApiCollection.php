@@ -182,16 +182,23 @@ final class JsonApiCollection implements ResourceCollectionInterface
         return $this->resources;
     }
 
+    /**
+     * @internal
+     * @return array<string, list<string>>
+     */
+    public function fieldsetsFor(JsonApiResource $resource): array
+    {
+        return $this->sparseFields === null
+            ? $this->fieldsets
+            : [$resource->identifier()['type'] => $this->sparseFields] + $this->fieldsets;
+    }
+
     /** @return list<array<string, mixed>> */
     private function serialize(CompoundDocument $document): array
     {
         $result = [];
         foreach ($this->resources as $resource) {
-            $fieldsets = $this->fieldsets;
-            if ($this->sparseFields !== null) {
-                $fieldsets[$resource->identifier()['type']] = $this->sparseFields;
-            }
-            $data = $resource->serialize($document, $fieldsets, $this->includes ?? []);
+            $data = $resource->serialize($document, $this->fieldsetsFor($resource), $this->includes ?? []);
             if ($document->addPrimary($data)) {
                 $result[] = $data;
             }

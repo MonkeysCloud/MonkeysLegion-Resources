@@ -41,6 +41,31 @@ final class JsonApiConformanceTest extends TestCase
         self::assertSame('7', $included['comments']->relationships->author->data->id);
     }
 
+    public function testIncludedResourcesAndCollectionsRetainLocalFieldsets(): void
+    {
+        $author = self::entity('people', 2, 'Author');
+        $editor = self::entity('people', 3, 'Editor');
+        $reviewer = self::entity('people', 4, 'Reviewer');
+        $article = Graph::make(self::entity('articles', 1, 'Article', [
+            'author' => Graph::make($author)->withSparseFields(['name']),
+            'editors' => Graph::collection([$editor])->withSparseFields(['name']),
+            'reviewers' => Graph::collection([$reviewer])->withFieldsets(['people' => ['name']]),
+        ]))->withIncludes(['author', 'editors', 'reviewers']);
+
+        $body = self::body($article->toResponse());
+        self::assertCount(3, $body->included);
+        foreach (['2' => 'Author', '3' => 'Editor', '4' => 'Reviewer'] as $id => $name) {
+            $included = array_column($body->included, null, 'id')[$id];
+            self::assertSame(['name' => $name], (array) $included->attributes);
+        }
+
+        $body = self::body($article->withFieldsets(['people' => []])->toResponse());
+        self::assertCount(3, $body->included);
+        foreach ($body->included as $included) {
+            self::assertObjectNotHasProperty('attributes', $included);
+        }
+    }
+
     public function testEmptyIncludeAndFieldsetsAreDifferentFromAnOmittedOption(): void
     {
         $person = self::entity('people', 2, 'Author', [

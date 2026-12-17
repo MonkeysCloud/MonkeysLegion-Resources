@@ -213,6 +213,7 @@ abstract class JsonApiResource implements ResourceInterface
     final public function serialize(CompoundDocument $document, array $fieldsets, array $includes): array
     {
         $data = $this->identifier();
+        $fieldsets += $this->fieldsets;
         $fields = $fieldsets[$this->type] ?? null;
         $allowed = $fields === null ? null : array_fill_keys($fields, true);
 
@@ -287,7 +288,12 @@ abstract class JsonApiResource implements ResourceInterface
         }
         if ($value instanceof JsonApiCollection) {
             return array_map(
-                static fn (JsonApiResource $resource): array => self::relationshipLinkage($resource, $document, $fieldsets, $paths),
+                static fn (JsonApiResource $resource): array => self::relationshipLinkage(
+                    $resource,
+                    $document,
+                    $paths === null ? $fieldsets : $fieldsets + $value->fieldsetsFor($resource),
+                    $paths,
+                ),
                 $value->items(),
             );
         }
