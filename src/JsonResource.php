@@ -34,6 +34,8 @@ use ReflectionProperty;
  *   Subclass overrides `toFields()` to return an associative array.
  *
  * Both modes can coexist — method fields are merged after hook fields.
+ *
+ * @phpstan-consistent-constructor
  */
 abstract class JsonResource implements ResourceInterface
 {

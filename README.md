@@ -16,11 +16,11 @@ composer require monkeyscloud/monkeyslegion-resources
 | Feature | Description |
 |---|---|
 | **Dual-mode resources** | PHP 8.4 property hooks _and_ classic method-based |
-| **JSON:API compliance** | Full `{type, id, attributes, relationships, links, meta}` envelope |
+| **JSON:API documents** | Resource linkage, compound documents, and error responses |
 | **Attribute-driven** | `#[Expose]`, `#[Hidden]`, `#[Groups]`, `#[Computed]`, `#[When]`, `#[WhenLoaded]` |
 | **Sparse fieldsets** | `?fields[users]=name,email` |
 | **Includes** | `?include=roles,orders` |
-| **Pagination** | Integrates with [`monkeyslegion-pagination`](https://github.com/MonkeysCloud/MonkeysLegion-Pagination) + offset/cursor/simple |
+| **Pagination** | Offset metadata, compatibility headers, and optional JSON:API navigation links |
 | **OpenAPI generation** | `#[ApiField]` → OpenAPI 3.1 schemas via `monkeyslegion-openapi` |
 | **Serializer bridge** | Optional delegation to `monkeyslegion-serializer` |
 | **CLI generator** | `php ml make:resource UserResource --json-api` |
@@ -172,8 +172,9 @@ return UserResource::make($user)
     ->withSparseFields(['name', 'email'])
     ->toResponse();
 
-// JSON:API includes filter
+// JSON:API compound document (UserResource is the JSON:API example above)
 return UserResource::make($user)
+    ->withFieldsets(['users' => ['name', 'roles'], 'roles' => ['label']])
     ->withIncludes(['roles'])
     ->toResponse();
 
@@ -182,6 +183,34 @@ return UserResource::collection($users)
     ->withWrap('items')
     ->toResponse();
 ```
+
+## JSON:API Responses
+
+- `withSparseFields(['name', 'orders'])` selects attributes **and** relationships on the primary type. `withFieldsets(['users' => ['name'], 'orders' => []])` applies by type throughout the document. An omitted type is unrestricted; an empty list retains identifiers but no fields.
+- `withIncludes(['orders.items'])` puts both orders and their items into top-level `included`, once per `(type, id)` pair. Relationships contain only linkage, not embedded resource bodies. `withIncludes([])` produces `included: []` without hiding linkage; omitting `withIncludes()` omits the `included` member. If a fieldset removes a relationship explicitly requested for inclusion, the related resource is still included, as allowed by JSON:API's sparse-fieldset exception to full linkage.
+- Pass decoded field names and include paths, not raw query strings. Return `JsonApiResource` or `JsonApiCollection` from relationships that support inclusion; identifiers alone are suitable for linkage only. Use closures for expensive relationships. Controllers should validate request parameters and authorize paths before serialization (especially for empty pages or null/empty intermediate relationships, where traversal cannot validate a path). An unsupported path encountered during traversal raises `InvalidArgumentException`; controllers can return a 400 `JsonApiError` with `source: ['parameter' => 'include']`.
+- On resources and collections, `toArray()` returns primary data only. Use `toResponse()` for the document envelope and its top-level `included` member.
+
+For already-sliced collections, `paginate(total: 150, page: 3, perPage: 25, url: $requestUri)` preserves the existing metadata and count headers and adds `self`, `first`, `last`, `prev`, and `next` links. Pass the request URI as a string; the links preserve other query parameters and replace `page[number]` and `page[size]`. Unavailable `prev`/`next` links are null. Omit the URL for metadata and headers only.
+
+Use `JsonApiError` (not a success resource) to return errors:
+
+```php
+use MonkeysLegion\Resources\JsonApiError;
+
+return (new JsonApiError(
+    status: 422,
+    title: 'Invalid email',
+    code: 'invalid_email',
+    source: ['pointer' => '/data/attributes/email'],
+))->toResponse();
+```
+
+Use `JsonApiError::response($errors, status: 422)` for several errors. The response contains `errors` and optional top-level `meta`, never `data`, and uses `application/vnd.api+json`. Individual error statuses are strings in the document.
+
+### Upgrading from 1.1 to 2.0
+
+The conformance changes are wire-format breaking. Move reads of embedded relationship objects to top-level `included`, correlate them by `type` and `id`, and use fieldsets instead of includes to hide relationship members. Define resource attributes and relationships using the base class hooks rather than overriding `toArray()` to change the response document. Pagination now rejects negative totals and nonpositive page numbers or sizes. Plain `JsonResource` response formatting is unchanged.
 
 ## OpenAPI Schema Generation
 

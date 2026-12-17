@@ -10,9 +10,13 @@ declare(strict_types=1);
 
 namespace MonkeysLegion\Resources;
 
+use Closure;
+use InvalidArgumentException;
+use LogicException;
 use MonkeysLegion\Http\Message\JsonResponse;
 use MonkeysLegion\Resources\Contracts\ResourceCollectionInterface;
 use MonkeysLegion\Resources\Contracts\ResourceInterface;
+use MonkeysLegion\Resources\Internal\CompoundDocument;
 use Psr\Http\Message\ResponseInterface;
 
 /**
@@ -33,7 +37,9 @@ use Psr\Http\Message\ResponseInterface;
  * ```
  *
  * Subclasses define `$type` and override `toAttributes()`,
- * optionally `toRelationships()`, `toLinks()`, `toMeta()`.
+ * optionally `toRelationships()`, `toLinks()`, `toResourceMeta()`.
+ *
+ * @phpstan-consistent-constructor
  */
 abstract class JsonApiResource implements ResourceInterface
 {
@@ -43,12 +49,10 @@ abstract class JsonApiResource implements ResourceInterface
     /** @var array<string, mixed> Additional top-level meta. */
     private array $topMeta = [];
 
-    private ?string $message = null;
+    /** @var array<string, list<string>> Sparse fieldsets keyed by resource type. */
+    private array $fieldsets = [];
 
-    /** @var list<string>|null Sparse fieldsets: only include these attribute keys. */
-    private ?array $sparseFields = null;
-
-    /** @var list<string>|null Include only these relationship keys. */
+    /** @var list<string>|null Null means no compound document was requested. */
     private ?array $includes = null;
 
     public function __construct(
@@ -76,18 +80,25 @@ abstract class JsonApiResource implements ResourceInterface
      */
     public function withSparseFields(array $fields): static
     {
+        return $this->withFieldsets([$this->type => $fields] + $this->fieldsets);
+    }
+
+    /** @param array<string, list<string>> $fieldsets */
+    public function withFieldsets(array $fieldsets): static
+    {
         $clone = clone $this;
-        $clone->sparseFields = $fields;
+        $clone->fieldsets = $fieldsets;
         return $clone;
     }
 
     /**
-     * Apply includes: `?include=roles,orders`
+     * Request a compound document: `?include=roles,orders.items`.
      *
      * @param list<string> $includes
      */
     public function withIncludes(array $includes): static
     {
+        CompoundDocument::includePaths($includes);
         $clone = clone $this;
         $clone->includes = $includes;
         return $clone;
@@ -106,13 +117,11 @@ abstract class JsonApiResource implements ResourceInterface
     }
 
     /**
-     * Set a message for the response.
+     * Compatibility no-op; JSON:API does not define a top-level message.
      */
     public function withMessage(string $message): static
     {
-        $clone = clone $this;
-        $clone->message = $message;
-        return $clone;
+        return clone $this;
     }
 
     // ── Abstract / Override ────────────────────────────────────
@@ -127,7 +136,8 @@ abstract class JsonApiResource implements ResourceInterface
     /**
      * Define the resource relationships.
      *
-     * Lazy relations can be wrapped in closures:
+     * Return JSON:API resources, collections, identifiers, or empty linkage
+     * (null for to-one, [] for to-many). Wrap lazy relations in closures:
      * ```php
      * 'orders' => fn() => OrderResource::collection($entity->orders),
      * ```
@@ -182,49 +192,68 @@ abstract class JsonApiResource implements ResourceInterface
      */
     public function toArray(): array
     {
-        $data = [
-            'type' => $this->type,
-            'id'   => $this->resolveId($this->entity),
-        ];
+        return $this->serialize(new CompoundDocument(), $this->fieldsets, $this->includes ?? []);
+    }
 
-        // Attributes — apply sparse fieldsets
-        $attributes = $this->toAttributes($this->entity);
-        if ($this->sparseFields !== null) {
-            $attributes = array_intersect_key(
-                $attributes,
-                array_flip($this->sparseFields),
-            );
+    /**
+     * @internal
+     * @return array{type: string, id: string}
+     */
+    final public function identifier(): array
+    {
+        return self::normalizeIdentifier(['type' => $this->type, 'id' => $this->resolveId($this->entity)]);
+    }
+
+    /**
+     * @internal
+     * @param array<string, list<string>> $fieldsets
+     * @param list<string> $includes
+     * @return array<string, mixed>
+     */
+    final public function serialize(CompoundDocument $document, array $fieldsets, array $includes): array
+    {
+        $data = $this->identifier();
+        $fieldsets += $this->fieldsets;
+        $fields = $fieldsets[$this->type] ?? null;
+        $allowed = $fields === null ? null : array_fill_keys($fields, true);
+
+        $relationships = $this->toRelationships($this->entity);
+        $paths = CompoundDocument::includePaths($includes);
+        foreach (array_diff_key($paths, $relationships) as $name => $_) {
+            throw new InvalidArgumentException("Unsupported include relationship '{$name}' on '{$this->type}'.");
+        }
+
+        $attributes = $allowed === [] ? [] : $this->toAttributes($this->entity);
+        unset($attributes['id'], $attributes['type']);
+        $attributes = array_diff_key($attributes, $relationships);
+        if ($allowed !== null) {
+            $attributes = array_intersect_key($attributes, $allowed);
         }
         if ($attributes !== []) {
-            $data['attributes'] = $attributes;
+            $data['attributes'] = array_is_list($attributes) ? (object) $attributes : $attributes;
         }
 
-        // Relationships — apply includes filter and resolve lazy
-        $relationships = $this->toRelationships($this->entity);
-        if ($this->includes !== null) {
-            $relationships = array_intersect_key(
-                $relationships,
-                array_flip($this->includes),
-            );
-        }
-        $resolvedRelationships = [];
         foreach ($relationships as $name => $value) {
-            // Resolve lazy closures
-            if ($value instanceof \Closure) {
-                $value = $value();
+            if ($name === 'id' || $name === 'type') {
+                throw new LogicException("Reserved relationship name '{$name}'.");
             }
-
-            // Convert ResourceCollectionInterface / ResourceInterface to array
-            if ($value instanceof ResourceCollectionInterface) {
-                $resolvedRelationships[$name] = ['data' => $value->toArray()];
-            } elseif ($value instanceof ResourceInterface) {
-                $resolvedRelationships[$name] = ['data' => $value->toArray()];
-            } else {
-                $resolvedRelationships[$name] = ['data' => $value];
+            $visible = $allowed === null || isset($allowed[$name]);
+            $requested = array_key_exists($name, $paths);
+            if (!$visible && !$requested) {
+                continue;
+            }
+            $linkage = self::relationshipLinkage(
+                $value instanceof Closure ? $value() : $value,
+                $document,
+                $fieldsets,
+                $requested ? $paths[$name] : null,
+            );
+            if ($visible) {
+                $data['relationships'][$name] = ['data' => $linkage];
             }
         }
-        if ($resolvedRelationships !== []) {
-            $data['relationships'] = $resolvedRelationships;
+        if (isset($data['relationships']) && array_is_list($data['relationships'])) {
+            $data['relationships'] = (object) $data['relationships'];
         }
 
         // Links
@@ -236,20 +265,76 @@ abstract class JsonApiResource implements ResourceInterface
         // Per-resource meta
         $resourceMeta = $this->toResourceMeta($this->entity);
         if ($resourceMeta !== []) {
-            $data['meta'] = $resourceMeta;
+            $data['meta'] = array_is_list($resourceMeta) ? (object) $resourceMeta : $resourceMeta;
         }
 
         return $data;
+    }
+
+    /**
+     * @param array<string, list<string>> $fieldsets
+     * @param list<string>|null $paths
+     * @return array<string, mixed>|list<array<string, mixed>>|null
+     */
+    private static function relationshipLinkage(mixed $value, CompoundDocument $document, array $fieldsets, ?array $paths): ?array
+    {
+        if ($value instanceof JsonApiResource) {
+            if ($paths === null) {
+                return $value->identifier();
+            }
+            $data = $value->serialize($document, $fieldsets, $paths);
+            $document->addIncluded($data);
+            return ['type' => $data['type'], 'id' => $data['id']];
+        }
+        if ($value instanceof JsonApiCollection) {
+            return array_map(
+                static fn (JsonApiResource $resource): array => self::relationshipLinkage(
+                    $resource,
+                    $document,
+                    $paths === null ? $fieldsets : $fieldsets + $value->fieldsetsFor($resource),
+                    $paths,
+                ),
+                $value->items(),
+            );
+        }
+        if ($value === null || $value === []) {
+            return $value;
+        }
+        if ($paths !== null) {
+            throw new InvalidArgumentException('Requested includes must be backed by JSON:API resources.');
+        }
+        if ($value instanceof ResourceCollectionInterface || $value instanceof ResourceInterface) {
+            $value = $value->toArray();
+        }
+        return is_array($value) && array_is_list($value)
+            ? array_map(self::normalizeIdentifier(...), $value)
+            : self::normalizeIdentifier($value);
+    }
+
+    /** @return array{type: string, id: string} */
+    private static function normalizeIdentifier(mixed $value): array
+    {
+        if (!is_array($value)
+            || !is_string($value['type'] ?? null) || $value['type'] === ''
+            || !is_string($value['id'] ?? null) || $value['id'] === '') {
+            throw new LogicException('JSON:API resource identifiers require non-empty string type and id members.');
+        }
+        return ['type' => $value['type'], 'id' => $value['id']];
     }
 
     // ── Response ───────────────────────────────────────────────
 
     public function toResponse(int $status = 200): ResponseInterface
     {
-        $envelope = ['data' => $this->toArray()];
-
+        $document = new CompoundDocument();
+        $data = $this->serialize($document, $this->fieldsets, $this->includes ?? []);
+        $document->addPrimary($data);
+        $envelope = ['data' => $data];
+        if ($this->includes !== null) {
+            $envelope['included'] = $document->included();
+        }
         if ($this->topMeta !== []) {
-            $envelope['meta'] = $this->topMeta;
+            $envelope['meta'] = (object) $this->topMeta;
         }
 
         $response = new JsonResponse($envelope, $status);
